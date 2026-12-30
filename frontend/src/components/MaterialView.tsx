@@ -1432,7 +1432,7 @@ export default function MaterialView({ onClose }: { onClose: () => void }) {
               activeTab === 'course' ? "text-[#0b422f]" : "text-stone-600 hover:text-stone-800"
             )}
           >
-            课程文档
+            商品资料文档
             {activeTab === 'course' && <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#0b422f]"></div>}
           </button>
           <button 
@@ -1603,7 +1603,7 @@ export default function MaterialView({ onClose }: { onClose: () => void }) {
             <div className="flex items-center justify-between mb-2">
               <h2 className="text-lg font-semibold text-stone-900 flex items-center">
                 <FileText className="mr-2 text-accent-primary" size={20} />
-                课程文档
+                商品资料文档
               </h2>
               <span className="text-stone-600 text-sm">共 {filteredMaterials.length} 个文件</span>
             </div>
