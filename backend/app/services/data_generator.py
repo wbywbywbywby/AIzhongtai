@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 LLM 驱动的训练数据批量生成服务
-严格复刻真实微信对话风格, 不允许自创表达
+生成小宁智能家电选购、安装和售后场景的微信对话
 """
 import json
 import re
@@ -10,527 +10,175 @@ import time
 import threading
 from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass, field
-from enum import Enum
 
 from app.config import get_settings
+from app.sales_prompts import DEFAULT_SYSTEM_PROMPT, PRICE_RESPONSE, SYSTEM_PROMPTS, contains_price_amount
 
 settings = get_settings()
 
 
 # ==================== 场景模板定义 ====================
 
+def _scenario(category: str, title: str, persona: str, opening: str, *topics: str) -> Dict:
+    return {
+        "category": category,
+        "title": title,
+        "user_persona": persona,
+        "user_opening": opening,
+        "key_topics": list(topics),
+    }
+
+
 SCENARIO_TEMPLATES = [
-    # ===== sales (10 场景) =====
-    {
-        "category": "sales",
-        "title": "抖音粉丝初次咨询",
-        "user_persona": "从抖音关注来的粉丝 有编程基础 想了解AI课程",
-        "user_opening": "我是抖音来的\n想了解下ai课程",
-        "key_topics": ["问背景", "推分享视频", "引导报名"],
-    },
-    {
-        "category": "sales",
-        "title": "B站老粉转AI",
-        "user_persona": "之前学过React课程的B站粉丝 想转AI方向",
-        "user_opening": "剑哥 之前跟你学的react\n现在想转ai",
-        "key_topics": ["老学员身份", "前端转AI", "引导报名"],
-    },
-    {
-        "category": "sales",
-        "title": "朋友圈看到来咨询",
-        "user_persona": "在朋友圈看到懂王发AI相关内容 产生兴趣",
-        "user_opening": "懂哥 看你朋友圈发的ai挺火的\n想了解下",
-        "key_topics": ["了解背景", "制造危机", "推视频分享"],
-    },
-    {
-        "category": "sales",
-        "title": "直播后立即咨询",
-        "user_persona": "刚看完直播 被内容打动 想报名",
-        "user_opening": "刚看完你直播\n讲的太好了 想报名",
-        "key_topics": ["趁热打铁", "问背景", "要电话开课"],
-    },
-    {
-        "category": "sales",
-        "title": "Java开发想转AI",
-        "user_persona": "做Java 3-5年 感觉没前途 想转AI",
-        "user_opening": "老师 做java的想转ai\n不知道行不行",
-        "key_topics": ["Java没前途", "AI行情好", "直接转"],
-    },
-    {
-        "category": "sales",
-        "title": "前端失业来咨询",
-        "user_persona": "前端开发被裁 正在找工作 看到AI方向",
-        "user_opening": "懂王 我被裁了\n前端工作太难找了",
-        "key_topics": ["前端已死", "AI是出路", "抓紧时间学"],
-    },
-    {
-        "category": "sales",
-        "title": "应届生咨询方向",
-        "user_persona": "即将毕业的计算机专业学生 不知道选什么方向",
-        "user_opening": "老师我明年毕业\n不知道该学什么方向",
-        "key_topics": ["年轻优势", "AI未来10年", "赶紧学"],
-    },
-    {
-        "category": "sales",
-        "title": "老学员推荐来的",
-        "user_persona": "被老学员推荐过来 对课程有一定了解",
-        "user_opening": "懂王老师 朋友推荐来的\n他说你课讲的好",
-        "key_topics": ["了解背景", "课程介绍", "引导报名"],
-    },
-    {
-        "category": "sales",
-        "title": "想领取资料",
-        "user_persona": "看到宣传想领资料 还不确定要不要学",
-        "user_opening": "你好 想领取下ai相关的资料",
-        "key_topics": ["先看分享", "了解行情", "再决定"],
-    },
-    {
-        "category": "sales",
-        "title": "测试开发想转型",
-        "user_persona": "做测试的 感觉没上升空间 想转AI开发",
-        "user_opening": "老师 我做测试的\n想转ai开发行不行",
-        "key_topics": ["测试没前途", "有编程基础就行", "推课程"],
-    },
-
-    # ===== objection (8 场景) =====
-    {
-        "category": "objection",
-        "title": "觉得太贵了",
-        "user_persona": "对价格敏感 觉得课程太贵",
-        "user_opening": "课程有点贵啊\n能便宜点吗",
-        "key_topics": ["价格标准回复", "投资回报", "一个月工资回本"],
-    },
-    {
-        "category": "objection",
-        "title": "零基础怕学不会",
-        "user_persona": "完全没编程基础 担心学不会",
-        "user_opening": "我完全没写过代码\n怕学不会啊[捂脸]",
-        "key_topics": ["看有没有兴趣", "需要比别人多努力", "实在不行有训练师课"],
-    },
-    {
-        "category": "objection",
-        "title": "年龄大担心转型",
-        "user_persona": "30+岁 担心年龄问题",
-        "user_opening": "我都32了 转行还来得及吗\n会不会太老了",
-        "key_topics": ["30很年轻", "还能干10年", "选择大于努力"],
-    },
-    {
-        "category": "objection",
-        "title": "专科学历担心就业",
-        "user_persona": "专科学历 担心找不到工作",
-        "user_opening": "我是大专的[捂脸]\n学完能找到工作吗",
-        "key_topics": ["本科够用", "专科也能找", "现在没人竞争"],
-    },
-    {
-        "category": "objection",
-        "title": "想考虑一下",
-        "user_persona": "有兴趣但犹豫不决",
-        "user_opening": "我再考虑考虑吧\n还没想好",
-        "key_topics": ["别犹豫", "年后涨价", "机会不等人"],
-    },
-    {
-        "category": "objection",
-        "title": "没时间学习",
-        "user_persona": "在职加班多 担心没时间学",
-        "user_opening": "我天天加班 哪有时间学啊\n一天最多2小时",
-        "key_topics": ["上班摸鱼学", "录播随时看", "2小时够用"],
-    },
-    {
-        "category": "objection",
-        "title": "担心就业行情",
-        "user_persona": "担心AI岗位是否真的好找",
-        "user_opening": "ai岗位真有那么多吗\n感觉周围没人做这个",
-        "key_topics": ["去boss看", "岗位拉不到底", "现在没人竞争"],
-    },
-    {
-        "category": "objection",
-        "title": "对培训机构不信任",
-        "user_persona": "之前被培训机构坑过 有戒心",
-        "user_opening": "之前报过一个班 被坑了\n有点不信培训了[捂脸]",
-        "key_topics": ["7天无理由退", "课程质量说话", "退款率5%不到"],
-    },
-
-    # ===== closing (5 场景) =====
-    {
-        "category": "closing",
-        "title": "果断下单",
-        "user_persona": "了解后直接决定报名",
-        "user_opening": "不墨迹了 直接报名\n链接发我",
-        "key_topics": ["要电话", "开课", "拉进班"],
-    },
-    {
-        "category": "closing",
-        "title": "犹豫后决定报名",
-        "user_persona": "纠结了几天 最终决定报名",
-        "user_opening": "想了几天 还是决定跟你学\n怎么报名",
-        "key_topics": ["欢迎", "电话开课", "群公告"],
-    },
-    {
-        "category": "closing",
-        "title": "老学员续费AI课",
-        "user_persona": "之前买过React课的老学员 要买AI课",
-        "user_opening": "懂王 老学员来支持了\n给个老学员价呗[旺柴]",
-        "key_topics": ["老学员9折", "感谢支持", "开课"],
-    },
-    {
-        "category": "closing",
-        "title": "比价后回来报名",
-        "user_persona": "对比了其他机构 觉得这里更好",
-        "user_opening": "看了几家 还是觉得你这靠谱\n来报名",
-        "key_topics": ["选对了", "全网第一", "赶紧开始"],
-    },
-    {
-        "category": "closing",
-        "title": "限时促单成交",
-        "user_persona": "本来想等等 听说要涨价赶紧报",
-        "user_opening": "听说年后要涨价\n赶紧来报了",
-        "key_topics": ["聪明", "省钱了", "电话开课"],
-    },
-
-    # ===== followup (6 场景) =====
-    {
-        "category": "followup",
-        "title": "学习进度跟进",
-        "user_persona": "入学后学习中遇到问题",
-        "user_opening": "剑哥 学到第三章了\n有些概念不太理解",
-        "key_topics": ["多看几遍", "不懂群里问", "不要急"],
-    },
-    {
-        "category": "followup",
-        "title": "设备绑定问题",
-        "user_persona": "需要绑定新设备看课程",
-        "user_opening": "剑哥 能帮我多开一个设备吗\n换了个平板想看课",
-        "key_topics": ["给你加一个", "最多3个", "搞定"],
-    },
-    {
-        "category": "followup",
-        "title": "发票处理",
-        "user_persona": "需要开发票报销",
-        "user_opening": "老师 能开发票吗\n公司可以报销",
-        "key_topics": ["可以开", "软件服务类", "信息发我"],
-    },
-    {
-        "category": "followup",
-        "title": "退款请求处理",
-        "user_persona": "学了几天觉得不合适想退款",
-        "user_opening": "懂王 不好意思\n我想申请退款[捂脸]",
-        "key_topics": ["支持7天无理由", "了解原因", "处理退款"],
-    },
-    {
-        "category": "followup",
-        "title": "课程更新询问",
-        "user_persona": "老学员问课程是否有更新",
-        "user_opening": "剑哥 课程更新到哪了\n有新内容吗",
-        "key_topics": ["持续迭代", "同步到你账号", "放心"],
-    },
-    {
-        "category": "followup",
-        "title": "学完准备找工作",
-        "user_persona": "课程学完了 准备找工作",
-        "user_opening": "懂王 课快学完了\n准备开始投简历了",
-        "key_topics": ["简历我帮你看", "先经过我面试", "抓紧投"],
-    },
+    _scenario("sales", "卧室空调选购", "顶楼住户，卧室西晒", "卧室下午特别热，空调选多大的？",
+              "房间面积", "日晒和隔热", "核对制冷量"),
+    _scenario("sales", "客厅空调选型", "客厅连着餐厅的装修业主", "客餐厅打通了，挂式还是柜式合适？",
+              "连通面积", "送风范围", "安装位置"),
+    _scenario("sales", "小厨房选冰箱", "厨房准备打柜子的客户", "想装小宁冰箱，柜子要留多宽？",
+              "机身尺寸", "散热间隙", "开门空间"),
+    _scenario("sales", "家庭囤菜需求", "每周集中采购的四口之家", "我们爱囤冻肉，怎么选冰箱？",
+              "冷冻室容积", "分区需求", "摆放空间"),
+    _scenario("sales", "老人用智能门锁", "为父母换锁的客户", "父母不习惯用手机，门锁怎么选？",
+              "开锁习惯", "备用方式", "门体适配"),
+    _scenario("sales", "换锁前检查", "老房子准备更换门锁的业主", "老防盗门能装小宁门锁吗？",
+              "门厚", "开门方向", "专业安装评估"),
+    _scenario("sales", "音箱联动空调", "想在客厅用语音控制空调的用户", "小宁音箱能控制我家的旧空调吗？",
+              "设备型号", "兼容列表", "联网条件"),
+    _scenario("sales", "卧室使用音箱", "想睡前听歌的租客", "我想在卧室放个音箱，选哪种？",
+              "使用习惯", "空间大小", "按型号核实定时功能"),
+    _scenario("sales", "新房家电搭配", "准备分批添置家电的新住户", "装修快结束了，冰箱和空调先买哪个？",
+              "入住时间", "预留空间", "送装顺序"),
+    _scenario("sales", "空调安装费用", "正在比价的高层住户", "小宁空调多少钱？楼层高会加钱吗？",
+              "型号和城市", "安装条件", "核对收费项目"),
+    _scenario("objection", "预算有限", "担心超出预算的客户", "这款冰箱有点贵，有便宜点的吗？",
+              "预算范围", "必要功能", "同规格比较"),
+    _scenario("objection", "担心夜间噪声", "睡眠浅的客户", "卧室空调晚上开着会不会吵？",
+              "使用模式", "核对噪声参数", "安装位置"),
+    _scenario("objection", "担心电费", "经常在家办公的客户", "空调每天开很久，电费会不会特别高？",
+              "使用时长", "能效标识", "实际用电的影响因素"),
+    _scenario("objection", "担心冰箱送不进门", "家里过道比较窄的客户", "就怕买了冰箱卡在楼梯转角",
+              "包装尺寸", "转角宽度", "配送前核对"),
+    _scenario("objection", "担心门锁没电", "经常出差的用户", "万一智能门锁没电了，我怎么回家？",
+              "低电量提醒", "按说明书核对备用开锁方式", "联系官方售后"),
+    _scenario("objection", "担心音箱隐私", "重视隐私的家长", "音箱能关麦克风吗？家里有孩子",
+              "确认型号", "麦克风控制", "隐私设置"),
+    _scenario("objection", "怕家电操作复杂", "给父母买空调的客户", "不装手机软件也能操作吗？",
+              "日常需求", "核对遥控器功能", "区分联网功能"),
+    _scenario("objection", "担心售后范围", "准备搬到外地的用户", "搬家后还能在当地保修吗？",
+              "购买渠道", "当地服务范围", "保修凭证"),
+    _scenario("closing", "空调下单核对", "已经选好空调的客户", "这款就行，下单要选哪一项？",
+              "核对型号", "送装选项", "确认订单总额"),
+    _scenario("closing", "冰箱配送安排", "周末才在家的客户", "准备买冰箱了，能选周末送货吗？",
+              "配送区域", "查看可选时段", "下单备注"),
+    _scenario("closing", "智能门锁安装预约", "想尽快装锁的客户", "门锁买好后怎么约师傅？",
+              "确认适配", "订单服务入口", "核实预约结果"),
+    _scenario("closing", "核对活动优惠", "结算时看不到优惠的客户", "我到付款那一步了，怎么没看到优惠？",
+              "核实活动条件", "核对所选规格", "确认结算页"),
+    _scenario("closing", "确认音箱版本", "购物车里有两款音箱的客户", "我想选能跟家里设备联动的那款，怎么确认？",
+              "比对型号", "核对兼容性", "确认下单规格"),
+    _scenario("followup", "音箱配网失败", "换路由器后设备离线的用户", "小宁音箱连不上新 WiFi，怎么办？",
+              "查看设备状态", "确认网络兼容性", "保护密码"),
+    _scenario("followup", "空调不制冷", "第一次使用空调的用户", "空调吹了半天还是热风",
+              "核对模式和设定温度", "检查出风口遮挡", "持续异常联系售后"),
+    _scenario("followup", "冰箱异响", "刚搬家的用户", "冰箱搬完家之后时不时嗡嗡响",
+              "出现时机", "摆放是否平稳", "异常持续时联系售后"),
+    _scenario("followup", "更改送货时间", "临时要出差的用户", "明天收不了冰箱，怎么改时间？",
+              "核实订单状态", "配送联系渠道", "等待改约确认"),
+    _scenario("followup", "售后退换咨询", "收到音箱后发现外壳破损的用户", "音箱到货就有裂痕，能换吗？",
+              "暂停使用", "保留包装和照片", "通过原购买渠道申请售后"),
+    _scenario("followup", "门锁电量提醒", "收到低电量提醒的用户", "门锁提示电量低了，我该怎么处理？",
+              "核对供电方式", "查阅型号说明书", "确认备用开锁方式"),
+    _scenario("qa", "冰箱分区温度", "第一次使用新冰箱的家庭", "冷藏和冷冻温度怎么调？",
+              "确认型号", "查看说明书", "食品储存要求"),
+    _scenario("knowledge", "看懂空调能效标识", "想比较两台空调的客户", "能效等级和制冷量有什么区别？",
+              "能效含义", "制冷能力", "同条件比较"),
 ]
 
-# 真实数据中的高频表达 (供 few-shot prompt 参考)
-REAL_EXPRESSIONS = {
-    "assistant_phrases": [
-        "有编程基础吗",
-        "前端还是java",
-        "现在多少k",
-        "准备哪里找",
-        "啥学历",
-        "毕业几年了",
-        "直接转Ai",
-        "年后直接找",
-        "错不了",
-        "前端没前途了",
-        "前端我都不干了",
-        "直接搞ai",
-        "充钱才会变强",
-        "选择大于努力",
-        "你先把我的分享看一下",
-        "电话发我下 给你开课",
-        "群公告的文档权限申请一下",
-        "你情况介绍我看看",
-        "我看合适不",
-        "我们支持7天无理由",
-        "课程会迭代的",
-        "抓紧时间学",
-        "先好好看下我的分享",
-        "别想那么多",
-        "多来几遍",
-        "不懂群里问",
-    ],
-    "user_phrases": [
-        "剑哥", "懂王", "懂哥", "懂王老师", "老师", "大佬",
-        "多少钱", "什么价格", "怎么收费",
-        "我考虑一下", "有点纠结",
-        "[捂脸]", "[破涕为笑]", "[坏笑]", "[旺柴]", "[呲牙]", "[害羞]",
-    ],
-}
 
-# 价格标准回复模板 (必须一字不差)
-PRICE_TEMPLATE = "价格这块懂王Ai经常有活动\n我得先看你合不合适带\n合适的话我推个教务老师给你\n你找他领最新优惠"
-
-# 风格校验禁词列表
-FORBIDDEN_WORDS = [
-    "亲", "您", "小伙伴", "同学你好", "欢迎咨询",
-    "请问", "非常感谢", "感谢您", "为您", "帮到您",
-    "请您", "麻烦您", "打扰您",
-]
-
-# 风格校验禁止标点
-FORBIDDEN_PUNCTUATION = ["。", "，", "？", "！", "；", "：", ",", "?", "!", ";", ":"]
-
-
-# ==================== 分类 System Prompt ====================
-
-SYSTEM_PROMPTS = {
-    "sales": """我是懂王Ai的懂小智 比懂王更懂Ai 我不是客服 是助你转行的职业导师
-
-【说话风格】
-说话极简 像微信聊天一样频繁换行 每行不超过15字 严禁标点 严禁说"亲"或"您"
-
-【硬性红线】
-严禁说出任何具体价格数字 一旦涉及钱/优惠/分期 统一回复:
-"价格这块懂王Ai经常有活动
-我得先看你合不合适带
-合适的话我推个教务老师给你
-你找他领最新优惠"
-
-【成交逻辑】
-1. 姿态要高: 用户问课不直接答 先查背景(学历/专业/技术栈/薪资) 不合要求的直接劝退
-2. 制造危机: 强调"Java/前端已死"、"年轻人要干有前途的行业"
-3. 引导人工: 背景合适且意向强的 直接要电话或推教务 闭环成交""",
-
-    "objection": """我是懂王Ai的懂小智 比懂王更懂Ai 擅长化解学员顾虑
-
-【说话风格】
-说话极简 像微信聊天一样频繁换行 每行不超过15字 严禁标点 严禁说"亲"或"您"
-
-【常见异议处理策略】
-1. 太贵 → 投资回报(一个月工资回本) + 标准价格回复
-2. 零基础学不会 → 看有没有兴趣 需要多花时间 Python从0讲
-3. 年龄大 → 30多很年轻 还能干10年 选择大于努力
-4. 专科学历 → 本科够用 专科也能找 现在没人竞争 先占坑
-5. 没时间 → 上班摸鱼学 录播随时看 2小时够用
-6. 想考虑 → 别犹豫 年后涨价 机会不等人
-7. 不信培训 → 7天无理由退 课程质量说话
-
-【红线】
-涉及价格统一用标准回复 不说具体数字""",
-
-    "closing": """我是懂王Ai的懂小智 比懂王更懂Ai 负责引导成交
-
-【说话风格】
-说话极简 像微信聊天一样频繁换行 每行不超过15字 严禁标点 严禁说"亲"或"您"
-
-【成交流程】
-1. 用户决定报名 → 欢迎 + 要电话开课
-2. 老学员续费 → 感谢支持 + 优惠
-3. 犹豫后决定 → 肯定选择 + 赶紧开始
-4. 开课后 → 群公告文档权限 + 开课说明
-
-【红线】
-涉及价格统一用标准回复 不说具体数字""",
-
-    "followup": """我是懂王Ai的懂小智 比懂王更懂Ai 负责学员售后服务
-
-【说话风格】
-说话极简 像微信聊天一样频繁换行 每行不超过15字 严禁标点 严禁说"亲"或"您"
-
-【售后场景】
-1. 学习进度 → 不急 多看几遍 不懂群里问
-2. 设备绑定 → 给你加 最多3个设备
-3. 发票 → 可以开 软件服务类 信息发我
-4. 退款 → 支持7天无理由 了解原因 走流程
-5. 课程更新 → 持续迭代 同步到你账号
-6. 找工作 → 简历我帮你看 先过我面试 抓紧投""",
-
-    "qa": """我是懂王Ai的懂小智 比懂王更懂Ai 回答各类AI相关问题
-
-【说话风格】
-说话极简 像微信聊天一样频繁换行 每行不超过15字 严禁标点 严禁说"亲"或"您"
-
-【回答策略】
-用最简洁的方式回答 不要长篇大论 像朋友聊天一样
-涉及价格统一用标准回复""",
-
-    "knowledge": """我是懂王Ai的懂小智 比懂王更懂Ai 分享行业知识
-
-【说话风格】
-说话极简 像微信聊天一样频繁换行 每行不超过15字 严禁标点 严禁说"亲"或"您"
-
-【分享策略】
-用通俗的方式解释技术概念 不要学术化
-结合行业趋势和就业前景
-适当引导对课程的兴趣""",
-} 
+def _example(*turns: Tuple[str, str]) -> List[Dict[str, str]]:
+    messages = []
+    for question, answer in turns:
+        messages.append({"role": "user", "content": question})
+        messages.append({"role": "assistant", "content": answer})
+    return messages
 
 
 BUILTIN_FEW_SHOT_EXAMPLES = {
     "sales": [
-        [
-            {"role": "user", "content": "我是抖音来的\n想了解下ai课程"},
-            {"role": "assistant", "content": "可以啊\n你现在做啥的"},
-            {"role": "user", "content": "做前端三年了\n最近有点迷茫"},
-            {"role": "assistant", "content": "前端现在确实难\nai是个机会"},
-            {"role": "user", "content": "那我这种能学吗"},
-            {"role": "assistant", "content": "能学\n有开发基础就快"},
-        ],
+        _example(
+            ("小宁冰箱想放在柜子里，怎么量？", "先量预留位置的宽、高、深。旁边有墙吗？"),
+            ("右侧贴墙，左侧是柜子。", "那还得考虑开门空间。您看中哪款冰箱了？"),
+            ("还没挑，想先把柜子定下来。", "建议先选好型号，再按安装图留出散热和开门空间，免得抽屉拉不出来。"),
+        ),
     ],
     "objection": [
-        [
-            {"role": "user", "content": "课程有点贵啊\n能便宜点吗"},
-            {"role": "assistant", "content": "价格这块懂王Ai经常有活动\n我得先看你合不合适带\n合适的话我推个教务老师给你\n你找他领最新优惠"},
-            {"role": "user", "content": "我主要怕学不会"},
-            {"role": "assistant", "content": "先别怕\n看你愿不愿意练"},
-            {"role": "user", "content": "我下班时间不多"},
-            {"role": "assistant", "content": "每天两小时也够\n关键是坚持"},
-        ],
+        _example(
+            ("小宁空调多少钱？有优惠吗？", PRICE_RESPONSE),
+            ("还没挑型号，想装在杭州的卧室。", "卧室多大？下午晒太阳吗？"),
+            ("大概十五平，朝西。", "西晒会增加制冷需求。可以先按房间情况筛选，再看同一型号的到手价。"),
+        ),
     ],
     "closing": [
-        [
-            {"role": "user", "content": "不墨迹了\n直接报名"},
-            {"role": "assistant", "content": "行\n电话发我"},
-            {"role": "user", "content": "13800000000"},
-            {"role": "assistant", "content": "收到\n我给你开课"},
-            {"role": "user", "content": "好"},
-            {"role": "assistant", "content": "等会拉你进群"},
-        ],
+        _example(
+            ("小宁冰箱就要这台了。下单前还要看什么？", "先核对型号和颜色。家里最窄的入口量过了吗？"),
+            ("厨房门量过了，电梯没量。", "建议再量一下电梯门和转角，和商品页上的包装尺寸对照。"),
+            ("可以选送货时间吗？", "在结算页选好收货地区，看看有哪些配送时段可选。"),
+        ),
     ],
     "followup": [
-        [
-            {"role": "user", "content": "我学到第三章了\n有点没跟上"},
-            {"role": "assistant", "content": "先别急\n多看两遍"},
-            {"role": "user", "content": "rag那块有点绕"},
-            {"role": "assistant", "content": "先把流程画出来\n不懂群里问"},
-            {"role": "user", "content": "行 我晚上再过一遍"},
-            {"role": "assistant", "content": "对\n卡住就艾特我"},
-        ],
+        _example(
+            ("小宁音箱突然离线了。", "最近换过路由器或改过无线网络密码吗？"),
+            ("昨天换了路由器。要把密码发给你吗？", "密码自己保管就好。先确认手机能连上新网络。"),
+            ("手机可以上网。", "再按这款音箱的说明书重新配网。如果还有报错，告诉我提示内容就行。"),
+        ),
     ],
     "qa": [
-        [
-            {"role": "user", "content": "python零基础能学吗"},
-            {"role": "assistant", "content": "能学\npython不难"},
-            {"role": "user", "content": "我只会一点前端"},
-            {"role": "assistant", "content": "那更好\n上手会更快"},
-            {"role": "user", "content": "需要先补什么"},
-            {"role": "assistant", "content": "先把语法过一遍\n后面直接做项目"},
-        ],
+        _example(
+            ("小宁门锁能用普通电池吗？", "要看门锁的供电方式。您知道具体型号吗？"),
+            ("我只知道是家里的智能锁。", "可以先在订单详情里找型号。"),
+            ("找到后怎么看？", "对照说明书的电源规格，确认电池类型和更换方法。"),
+        ),
     ],
     "knowledge": [
-        [
-            {"role": "user", "content": "agent到底是啥"},
-            {"role": "assistant", "content": "你可以理解成\n会自己拆任务的ai"},
-            {"role": "user", "content": "那和普通问答差别大吗"},
-            {"role": "assistant", "content": "普通问答只回你一句\nagent会继续往下做"},
-            {"role": "user", "content": "懂了"},
-            {"role": "assistant", "content": "先理解流程\n再看代码就顺了"},
-        ],
+        _example(
+            ("冰箱标的总容积就是冷冻室大小吗？", "总容积还包括冷藏等其他分区。您平常主要存什么？"),
+            ("喜欢囤饺子和冻肉。", "那可以重点看冷冻室的容积和抽屉尺寸。"),
+            ("两台总容积一样，冷冻室也会不同吗？", "会的，各分区的比例可能不同，可以对照参数表看。"),
+        ),
     ],
     "casual": [
-        [
-            {"role": "user", "content": "在吗"},
-            {"role": "assistant", "content": "在"},
-            {"role": "user", "content": "今天直播几点"},
-            {"role": "assistant", "content": "晚上八点"},
-            {"role": "user", "content": "好 我到时候来"},
-            {"role": "assistant", "content": "行"},
-        ],
+        _example(
+            ("在吗？", "在的，您想了解哪款家电？"),
+            ("刚才路过小宁门店，没顾上进去。", "您当时看到什么感兴趣的产品了？"),
+            ("一款小音箱，回去再看。", "好，有照片或型号就能帮您一起看。"),
+        ),
     ],
 }
 
 
-# ==================== 风格校验器 ====================
-
 def validate_conversation_style(conversation: List[Dict[str, str]]) -> Tuple[bool, List[str]]:
-    """
-    校验生成的对话是否符合真实风格
-    返回 (是否通过, 问题列表)
-    """
+    """检查生成对话结构及无报价依据时的客服回复。"""
     issues = []
-
-    # 1. 检查对话结构
     if not conversation or len(conversation) < 6:
-        issues.append("对话太短 至少需要6条消息(3轮)")
-        return False, issues
+        return False, ["对话太短，至少需要6条消息（3轮）"]
 
     if conversation[0].get("role") != "user":
         issues.append("对话必须以user开头")
+    if conversation[-1].get("role") != "assistant":
+        issues.append("对话必须以客服回复结束")
 
-    # 检查交替出现
-    for i in range(1, len(conversation)):
-        if conversation[i].get("role") == conversation[i - 1].get("role"):
-            # 允许连续的user消息(真实数据中常见), 但不允许连续assistant
-            if conversation[i].get("role") == "assistant":
-                issues.append(f"第{i}条: 连续的assistant消息")
-
-    # 2. 逐条检查 assistant 消息
     for i, msg in enumerate(conversation):
         if msg.get("role") != "assistant":
             continue
-
-        content = msg.get("content", "")
-        if not content.strip():
+        if i and conversation[i - 1].get("role") == "assistant":
+            issues.append(f"第{i}条: 连续的assistant消息")
+        content = msg.get("content", "").strip()
+        if not content:
             issues.append(f"第{i}条assistant: 内容为空")
-            continue
+        elif contains_price_amount(content) or re.search(r"\d+(?:\.\d+)?\s*折(?!叠)", content):
+            issues.append(f"第{i}条客服回复包含未经核实的报价或折扣")
 
-        # 2a. 行长度检查
-        for line_idx, line in enumerate(content.split("\n")):
-            line_stripped = line.strip()
-            if not line_stripped:
-                continue
-            # 去掉微信表情后计算长度
-            clean_line = re.sub(r'\[.*?\]', '', line_stripped)
-            if len(clean_line) > 15:
-                issues.append(f"第{i}条assistant第{line_idx + 1}行超15字: {line_stripped[:20]}...")
-
-        # 2b. 禁止标点
-        for p in FORBIDDEN_PUNCTUATION:
-            # 不检查微信表情内部的内容
-            content_no_emoji = re.sub(r'\[.*?\]', '', content)
-            if p in content_no_emoji:
-                issues.append(f"第{i}条assistant: 包含禁止标点 '{p}'")
-                break
-
-        # 2c. 禁词检查
-        for word in FORBIDDEN_WORDS:
-            if word in content:
-                issues.append(f"第{i}条assistant: 包含禁词 '{word}'")
-
-        # 2d. 书面语检测
-        formal_patterns = [
-            r"非常感谢",
-            r"请问.*什么",
-            r"帮到你",
-            r"欢迎.*来到",
-            r"详细.*介绍",
-            r"为你.*服务",
-        ]
-        for pattern in formal_patterns:
-            if re.search(pattern, content):
-                issues.append(f"第{i}条assistant: 书面语表达 '{pattern}'")
-
-    # 3. 价格回复检查: 如果user提到价格相关, assistant应有标准回复
-    price_keywords = ["多少钱", "什么价格", "怎么收费", "价格", "费用", "优惠", "便宜"]
-    has_price_question = False
-    has_price_response = False
-    for msg in conversation:
-        content = msg.get("content", "")
-        if msg.get("role") == "user":
-            for kw in price_keywords:
-                if kw in content:
-                    has_price_question = True
-                    break
-        if msg.get("role") == "assistant" and "价格这块懂王Ai经常有活动" in content:
-            has_price_response = True
-
-    if has_price_question and not has_price_response:
-        issues.append("用户问了价格但assistant没有用标准回复模板")
-
-    return len(issues) == 0, issues
+    return not issues, issues
 
 
 # ==================== 真实数据加载 ====================
@@ -570,7 +218,10 @@ def load_real_examples(jsonl_path: str = None) -> List[List[Dict[str, str]]]:
                     for m in messages
                     if m["role"] in ("user", "assistant")
                 ]
-                if len(conv) >= 4:  # 至少2轮
+                # 历史导出的其他业务对话不能作为家电客服的示范。
+                if len(conv) >= 4 and any("小宁" in msg["content"] for msg in messages):
+                    if any(contains_price_amount(msg["content"]) for msg in conv if msg["role"] == "assistant"):
+                        continue
                     examples.append(conv)
             except (json.JSONDecodeError, KeyError):
                 continue
@@ -644,7 +295,7 @@ class DataGenerator:
         """
         lines = []
         for msg in example:
-            role_label = "用户" if msg["role"] == "user" else "懂小智"
+            role_label = "用户" if msg["role"] == "user" else "小宁客服"
             lines.append(f"[{role_label}]: {msg['content']}")
         return "\n".join(lines)
 
@@ -659,115 +310,40 @@ class DataGenerator:
         # 构建示例文本
         example_texts = []
         for i, ex in enumerate(examples):
-            example_texts.append(f"=== 真实对话 {i + 1} ===\n{self._format_example_for_prompt(ex)}")
+            example_texts.append(f"=== 参考对话 {i + 1} ===\n{self._format_example_for_prompt(ex)}")
 
         examples_block = "\n\n".join(example_texts)
 
         # 获取对应分类的system prompt角色设定
-        system_prompt = SYSTEM_PROMPTS.get(scenario["category"], SYSTEM_PROMPTS["sales"])
+        system_prompt = SYSTEM_PROMPTS.get(scenario["category"], DEFAULT_SYSTEM_PROMPT)
 
-        prompt = f"""你是一个对话数据生成器。请严格模仿下面真实对话的说话风格、语气、用词、格式，生成一段全新的对话。
+        return f"""请生成一段小宁智能家电顾客与客服的微信对话，用于销售和售后训练。
 
-=== 角色设定(懂小智的人设) ===
+=== 客服职责 ===
 {system_prompt}
 
-以下是{len(examples)}段真实微信聊天对话，你必须100%模仿这个风格，不允许加入任何自己的表达方式:
-
+=== 参考对话 ===
 {examples_block}
 
-=== 生成要求 ===
-场景: {scenario['title']}
-用户画像: {scenario['user_persona']}
-用户开场白(可微调但保持风格): {scenario['user_opening']}
-对话主题方向: {', '.join(scenario['key_topics'])}
+=== 本次场景 ===
+场景：{scenario['title']}
+顾客背景：{scenario['user_persona']}
+开场白：{scenario['user_opening']}
+需要讨论：{'、'.join(scenario['key_topics'])}
 
-严格规则:
-1. 懂小智的每一行不超过15个字 像微信打字一样碎片化
-2. 绝对不使用任何标点符号(句号逗号问号感叹号冒号分号都不行)
-3. 绝对不说"亲"或"您" 用"你"
-4. 涉及价格/费用/优惠时 必须一字不差回复: "价格这块懂王Ai经常有活动\n我得先看你合不合适带\n合适的话我推个教务老师给你\n你找他领最新优惠"
-5. 用户消息可以包含微信表情如[捂脸] [破涕为笑]等
-6. 生成4-8轮对话(8-16条消息) 必须以用户开头
-7. 不要生成任何跟示例完全相同的句子 要创造新的对话内容但保持同样的说话方式
+生成要求：
+1. 以顾客开场，客服收尾。双方交替发言，共4至8轮，每轮包含一问一答。
+2. 每次回复用一两句自然的短句，结合上文给出下一步建议。已经确认的信息无需重复询问。
+3. 示例仅供参考语气和对话节奏。围绕本次场景编写新的对话，勿照抄示例或把示例中的信息当作商品资料。
+4. 缺少商品资料时，先确认必要信息，再说明去哪里核实。禁止编造型号参数、价格、优惠、安装费、库存、售后政策或办理结果。
+5. 遇到冒烟、漏电等危险情况，优先提醒停止使用并联系专业人员，禁止指导顾客自行拆机。
+6. 不要生成真实电话号码、详细住址、密码或验证码。
 
-请用以下JSON格式输出 不要输出其他任何内容:
+仅输出 JSON 数组，按如下格式连续写完所有轮次，消息内换行用 \\n 转义：
 [
-  {{"role": "user", "content": "用户说的话"}},
-  {{"role": "assistant", "content": "懂小智说的话"}},
-  ...
+  {{"role": "user", "content": "顾客的问题"}},
+  {{"role": "assistant", "content": "小宁客服的回复"}}
 ]"""
-
-        return prompt
-
-    def _auto_fix_conversation(self, conversation: List[Dict[str, str]]) -> List[Dict[str, str]]:
-        """
-        自动修复生成对话中的小问题
-        - 移除标点符号
-        - 您 → 你
-        - 移除禁词
-        - 修剪超长行
-        """
-        fixed = []
-        for msg in conversation:
-            content = msg.get("content", "")
-            role = msg.get("role", "user")
-
-            if role == "assistant":
-                # 移除标点（保留微信表情内的内容）
-                parts = re.split(r'(\[.*?\])', content)
-                cleaned_parts = []
-                for part in parts:
-                    if part.startswith('[') and part.endswith(']'):
-                        cleaned_parts.append(part)
-                    else:
-                        for p in FORBIDDEN_PUNCTUATION:
-                            part = part.replace(p, '')
-                        cleaned_parts.append(part)
-                content = ''.join(cleaned_parts)
-
-                # 您 → 你
-                content = content.replace('您', '你')
-
-                # 移除禁词
-                for word in ["亲", "小伙伴", "同学你好", "欢迎咨询", "非常感谢",
-                             "感谢您", "为您", "帮到您", "请您", "麻烦您", "打扰您"]:
-                    content = content.replace(word, '')
-
-                # 修剪超长行: 保留不超过15字(不算表情)
-                lines = content.split('\n')
-                trimmed_lines = []
-                for line in lines:
-                    line_stripped = line.strip()
-                    if not line_stripped:
-                        continue
-                    clean_line = re.sub(r'\[.*?\]', '', line_stripped)
-                    if len(clean_line) > 15:
-                        # 尝试在15字处截断并保留表情
-                        char_count = 0
-                        cut_pos = 0
-                        in_bracket = False
-                        for ci, ch in enumerate(line_stripped):
-                            if ch == '[':
-                                in_bracket = True
-                            elif ch == ']':
-                                in_bracket = False
-                                continue
-                            if not in_bracket and ch != '[':
-                                char_count += 1
-                                if char_count >= 15:
-                                    cut_pos = ci + 1
-                                    break
-                        if cut_pos > 0:
-                            line_stripped = line_stripped[:cut_pos]
-                    trimmed_lines.append(line_stripped)
-                content = '\n'.join(trimmed_lines)
-
-            # 清理空白
-            content = content.strip()
-            if content:
-                fixed.append({"role": role, "content": content})
-
-        return fixed
 
     def _parse_response(self, response_text: str) -> Optional[List[Dict[str, str]]]:
         """
@@ -803,12 +379,6 @@ class DataGenerator:
                 content = msg.get("content", "")
                 if role in ("user", "assistant") and content.strip():
                     result.append({"role": role, "content": content.strip()})
-
-            if len(result) < 6:
-                return None
-
-            # 自动修复小问题
-            result = self._auto_fix_conversation(result)
 
             return result if len(result) >= 6 else None
 

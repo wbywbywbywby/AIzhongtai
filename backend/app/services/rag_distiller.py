@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
 
 from app.config import get_settings
-from app.services.rag_rewriter import infer_intent, infer_tags, infer_source
+from app.services.rag_rewriter import SOURCE_OPTIONS, infer_intent, infer_tags, infer_source
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 # ==================== 蒸馏 Prompt ====================
 
-DISTILL_PROMPT = """你是一个知识库数据工程师。你的任务是从多段微信销售对话中**蒸馏出一条标准知识条目**。
+DISTILL_PROMPT = """你负责把多段小宁智能家电微信对话整理成一条标准知识条目，覆盖选购、安装、使用和售后问题。
 
 ## 背景
 以下是 {count} 段关于「{intent}」的真实用户咨询对话。每段包含用户问题 (Q) 和销售回答 (A)。
@@ -45,27 +45,27 @@ DISTILL_PROMPT = """你是一个知识库数据工程师。你的任务是从多
 ### question（标准化问题）
 - 提炼出用户最核心的问题（一句话，10-30字）
 - 用清晰的疑问句表达，不要口语碎片
-- 示例：✅ "AI应用开发课程要学多久？" ❌ "老师 问一下 多久能学完"
+- 示例：「小宁空调不制冷时怎么排查？」
 
 ### answer（结构化知识回答）
 - 从多段对话中提取**共性信息**，合并为完整回答
 - 用自然语言段落或编号列表组织（不是碎片短行）
-- 包含具体数据和事实（薪资、周期、技术栈等）
-- 语气自然专业，不要销售话术（不要"亲"、"您"、"懂王"等）
-- 不要包含时效性内容（直播时间、活动截止日期等）
-- 不要包含操作性内容（拉群、发密码、进班等）
+- 保留原文明确的型号、产品参数、安装条件和售后政策。无法确认的规格、价格、保修期限不补写
+- 分开说明不同型号或地区的条件，避免把个例写成通用政策
+- 使用自然专业的语气，去掉营销话术、限时优惠、订单号和联系方式
+- 保留有复用价值的使用步骤。涉及电气故障时，不提供拆机或电路操作指导
 - 每行不少于20字，总长度100-300字
 
 ### variants（问法变体）
 - 生成 3-5 个用户可能的不同问法
 - 包含口语、书面语、关键词搜索等多种形式
-- 示例：["课程周期多长", "几个月能学完", "学习时间要多久"]
+- 示例：["空调开着不凉怎么办", "小宁空调不制冷如何排查", "空调不制冷"]
 
 ### 其他字段
 - intent: 从对话内容判断的意图类别
 - tags: 3-5个关键标签
 - source: 从以下选一个最匹配的来源：
-  课程大纲文档、课程学习方式说明、课程技术栈说明、学员就业案例库、就业行情分析、转行可行性分析、行业趋势分析、售后政策手册、求职辅导手册、价格与优惠政策、报名流程指南、学习周期说明
+  {source_options}
 
 ## 输出格式
 严格按以下 JSON 输出，不要输出其他内容:
@@ -248,7 +248,7 @@ class RagDistiller:
         """
         对同一 intent 的多段对话进行知识蒸馏
 
-        :param intent: 意图分类（如 "课程内容咨询"）
+        :param intent: 意图分类（如 "安装配送"）
         :param entries: 同 intent 的对话条目列表
         :return: 蒸馏后的标准知识条目，失败返回 None
         """
@@ -273,6 +273,7 @@ class RagDistiller:
             count=len(conv_blocks),
             intent=intent,
             conversations=conversations_text,
+            source_options=SOURCE_OPTIONS,
         )
 
         try:
@@ -281,7 +282,7 @@ class RagDistiller:
                 messages=[
                     {
                         "role": "system",
-                        "content": "你是一个专业的知识库数据工程师，擅长从非结构化对话中蒸馏出标准化知识。"
+                        "content": "你负责从小宁智能家电对话中整理有据可查的知识条目。"
                     },
                     {"role": "user", "content": prompt}
                 ],

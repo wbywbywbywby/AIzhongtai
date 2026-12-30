@@ -851,116 +851,22 @@ _TAG_CATEGORY = {
     # 地区
     "中部": "region", "华东": "region", "华南": "region", "华北": "region",
     "西南": "region", "川渝": "region", "广深": "region",
-    # 学历
-    "大专": "edu", "本科": "edu", "专升本": "edu", "硕士": "edu",
-    "高中": "edu", "成人大专": "edu",
-    # 转行背景
-    "前端": "bg", "java": "bg", "Java": "bg", "后端": "bg",
-    "零基础": "bg", "0基础": "bg", "产品经理": "bg", "运营": "bg",
-    "销售": "bg", "测试": "bg", "运维": "bg", "嵌入式": "bg",
-    # 薪资
-    "10k": "salary", "10-15k": "salary", "15k": "salary",
-    "15-20k": "salary", "20k": "salary", "20-25k": "salary",
-    "25k": "salary", "30k": "salary",
-    # 经验/年龄
-    "应届": "exp", "1-3年": "exp", "3-5年": "exp", "5年以上": "exp",
-    # 通用
-    "offer": "general", "喜报": "general",
-    # 聊天素材分类（brand）
-    "学员群交流": "chat_community", "学员群氛围": "chat_community",
-    "学员互动": "chat_community",
-    "就业反馈": "chat_career", "就业交流": "chat_career",
-    "面试分享": "chat_career", "学员面试分享": "chat_career",
-    "学员交流面试": "chat_career",
-    "课程好评反馈": "chat_course", "课程好评": "chat_course",
-    "性价比、课程内容质量好评": "chat_course",
-    "项目情况": "chat_project",
-    "复购": "chat_repurchase", "学员复购": "chat_repurchase",
-    "签": "chat_sign", "签约": "chat_sign",
+    "家电好评": "review", "商品好评": "review", "使用反馈": "review",
+    "配送": "delivery", "安装": "installation", "安装反馈": "installation",
+    "售后": "support", "维修": "support", "复购": "repurchase",
 }
 
-# 每个分类对应的问题模板（{tag} 会被替换为实际标签值）
 _QUESTION_TEMPLATES = {
-    "city": [
-        "{tag}有学员成功拿到offer的案例吗",
-        "{tag}AI岗位能找到工作吗",
-        "{tag}有人学完找到工作了吗",
-        "{tag}学员薪资怎么样",
-    ],
-    "region": [
-        "{tag}地区有学员成功的案例吗",
-        "{tag}的学员找到工作了吗",
-        "{tag}有拿到offer的喜报吗",
-    ],
-    "edu": [
-        "{tag}学历可以学AI吗",
-        "{tag}有成功转行AI的案例吗",
-        "{tag}学AI能找到工作吗",
-        "{tag}有学员拿到offer吗",
-    ],
-    "bg": [
-        "{tag}转AI有成功案例吗",
-        "{tag}能学会AI吗",
-        "{tag}转行AI薪资多少",
-        "{tag}转AI有人拿到offer了吗",
-    ],
-    "salary": [
-        "有学员拿到{tag}薪资的案例吗",
-        "AI岗位能拿到{tag}吗",
-        "{tag}的offer案例有吗",
-    ],
-    "exp": [
-        "{tag}可以学AI吗",
-        "{tag}转AI有成功案例吗",
-        "{tag}学AI能找到工作吗",
-    ],
-    "general": [
-        "有学员成功的案例吗",
-        "最近有拿到offer的喜报吗",
-        "有学员案例可以看看吗",
-    ],
-    # 聊天素材（brand）专用模板
-    "chat_community": [
-        "学员群氛围怎么样",
-        "学员之间交流多吗",
-        "报名后有学员群吗",
-        "群里大家都在聊什么",
-    ],
-    "chat_career": [
-        "学完之后就业情况怎么样",
-        "有学员找到工作的反馈吗",
-        "面试通过率高吗",
-        "学员就业反馈好吗",
-    ],
-    "chat_course": [
-        "课程质量怎么样",
-        "学过的人怎么评价课程",
-        "课程好评多吗",
-        "课程内容值不值这个价",
-    ],
-    "chat_project": [
-        "课程有实战项目吗",
-        "项目是什么样的",
-        "学完能做什么项目",
-    ],
-    "chat_repurchase": [
-        "有学员续费或复购吗",
-        "老学员会推荐吗",
-        "复购率高吗",
-    ],
-    "chat_sign": [
-        "有签约保障吗",
-        "签约内容是什么",
-        "签约就业靠谱吗",
-    ],
+    "city": ["{tag}有小宁家电的配送和安装案例吗？", "{tag}的客户反馈怎么样？"],
+    "region": ["有{tag}地区的小宁家电客户反馈吗？"],
+    "review": ["小宁智能家电的用户评价怎么样？"],
+    "delivery": ["客户对小宁家电配送的反馈怎么样？"],
+    "installation": ["有小宁家电的安装案例吗？"],
+    "support": ["有小宁家电的售后处理案例吗？"],
+    "repurchase": ["有客户回购小宁家电的案例吗？"],
 }
 
-# 兜底模板（未归类的标签用这个）
-_DEFAULT_TEMPLATES = [
-    "{tag}相关的学员案例有吗",
-    "{tag}有成功的案例吗",
-    "有{tag}相关的offer喜报吗",
-]
+_DEFAULT_TEMPLATES = ["有和「{tag}」相关的素材吗？"]
 
 # 地区 → 包含的城市（地区标签自动展开为城市级问题变体）
 _REGION_CITIES = {
@@ -1119,7 +1025,7 @@ def export_materials_rag(
                 image_lines.append(f"- {title}: {url}")
             if not image_lines:
                 continue  # 该标签下所有素材都没打码，跳过
-            answer = f"有的，以下是{tag}相关的学员成功案例：\n" + "\n".join(image_lines)
+            answer = f"有的，以下是{tag}相关的家电客户案例：\n" + "\n".join(image_lines)
             variants = _generate_question_variants(tag)
             for q in variants:
                 writer.writerow({"question": q, "answer": answer})
@@ -1135,8 +1041,8 @@ def export_materials_rag(
             if len(recent_lines) >= max_per_tag:
                 break
         if recent_lines:
-            general_answer = "最近的学员成功案例：\n" + "\n".join(recent_lines)
-            for q in ["有最近的成功案例吗", "最新的offer喜报", "有学员案例看看吗"]:
+            general_answer = "最近的家电客户案例：\n" + "\n".join(recent_lines)
+            for q in ["有最近的家电客户案例吗？", "最新的家电成交喜报", "有小宁家电的客户反馈吗？"]:
                 writer.writerow({"question": q, "answer": general_answer})
                 rows_written += 1
     else:
@@ -1176,11 +1082,11 @@ def export_materials_rag(
                 continue  # 该标签下所有素材都没打码，跳过
 
             # 自然语言正文（RAG 向量检索友好）
-            answer = f"有的，以下是{tag}相关的学员成功案例：\n" + "\n".join(image_lines)
+            answer = f"有的，以下是{tag}相关的家电客户案例：\n" + "\n".join(image_lines)
 
             # 生成问题变体
             variants = _generate_question_variants(tag)
-            main_question = variants[0] if variants else f"{tag}相关的学员案例有吗"
+            main_question = variants[0] if variants else f"{tag}相关的家电客户案例有吗？"
 
             writer.writerow({
                 'question': main_question,
@@ -1211,14 +1117,14 @@ def export_materials_rag(
                 break
         if recent_lines:
             writer.writerow({
-                'question': '有最近的成功案例吗',
-                'answer': '最近的学员成功案例：\n' + '\n'.join(recent_lines),
+                'question': '有最近的家电客户案例吗？',
+                'answer': '最近的家电客户案例：\n' + '\n'.join(recent_lines),
                 'type': 'case_study',
                 'education': '', 'region': '', 'city': '',
                 'background': '', 'salary': '',
                 'image_urls': '|'.join(recent_urls),
                 'tags': 'general',
-                'variants': '最新的offer喜报|有学员案例看看吗',
+                'variants': '最新的家电成交喜报|有小宁家电的客户反馈吗？',
             })
             rows_written += 1
 

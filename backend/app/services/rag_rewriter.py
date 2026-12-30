@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from app.config import get_settings
+from app.sales_prompts import PRICE_RESPONSE
 
 settings = get_settings()
 
@@ -58,7 +59,7 @@ JUNK_ANSWER_PATTERNS = [
 ]
 
 # 价格模板 (完全重复的需去重只保留一条)
-PRICE_TEMPLATE = "价格这块懂王Ai经常有活动\n我得先看你合不合适带\n合适的话我推个教务老师给你\n你找他领最新优惠"
+LEGACY_PRICE_PREFIX = "价格这块懂王Ai经常有活动"
 
 # 销售追问模式 (答案不是知识而是销售动作)
 SALES_ACTION_PATTERNS = [
@@ -104,6 +105,7 @@ PROBING_PATTERNS = [
     r'^你.*学历',
     r'^多少k现在',
     r'^久了有编程基础吗',
+    r'^(请问|方便说下)?(您|你)?(用的是什么型号|在哪个城市安装)[？?。\s]*$',
     r'^了有编程基础吗',
 ]
 
@@ -156,8 +158,11 @@ def filter_rag_entries(entries: List[Dict]) -> Tuple[List[Dict], Dict]:
             stats["short_a_removed"] += 1
             continue
 
-        # 4. 价格模板去重 (只保留一条)
-        if PRICE_TEMPLATE in a:
+        # 4. 跳过旧课程报价模板，对当前报价模板去重
+        if LEGACY_PRICE_PREFIX in a:
+            stats["price_template_deduped"] += 1
+            continue
+        if PRICE_RESPONSE in a:
             if kept_price_template:
                 stats["price_template_deduped"] += 1
                 continue
@@ -180,23 +185,14 @@ def filter_rag_entries(entries: List[Dict]) -> Tuple[List[Dict], Dict]:
 
 # 基于内容关键词的来源映射
 SOURCE_RULES = [
-    # (正则模式, 来源标签) — 按优先级从高到低排列
-    # ---- 就业相关 ----
-    (r'简历|面试|模拟面试|复盘', '求职辅导手册'),
-    (r'offer|拿到.*工作|入职', '学员就业案例库'),
-    (r'(专科|本科).*(\d+k|\d+K)|(\d+k|\d+K).*(专科|本科)', '学员就业案例库'),
-    (r'0基础.*转|零基础.*转|销售转|前端转|java转', '学员就业案例库'),
-    # ---- 售后 ----
-    (r'退款|退费|无理由', '售后政策手册'),
-    (r'发票|报销|开票', '售后政策手册'),
-    (r'设备.*绑定|加.*设备', '售后政策手册'),
-    # ---- 行业分析 ----
-    (r'前端.*不好找|ai.*趋势|行业.*增长|风口', '行业趋势分析'),
-    (r'前端可以|能转|来得及|年龄|适合', '转行可行性分析'),
-    (r'价格|优惠|活动|收费|付款', '价格与优惠政策'),
-    (r'报名|开课|拍.*课程|下单', '报名流程指南'),
-    (r'就业|工作|岗位|行情|薪资|找工作', '就业行情分析'),
+    (r'退货|退款|换货|保修|维修|发票|报修', '售后政策手册'),
+    (r'安装条件|安装费用|上门|配送|送货|墙孔|加长管线', '配送安装说明'),
+    (r'联网|配网|wifi|绑定|报错|故障|不制冷|耗电异常|异响', '使用与故障排查指南'),
+    (r'价格|优惠|活动|收费|多少钱|付款', '价格与优惠说明'),
+    (r'下单|订单|支付方式', '购买流程指南'),
+    (r'产品规格|型号|功能|能效|容量|尺寸|功率|适用面积|参数', '商品资料文档'),
 ]
+SOURCE_OPTIONS = "、".join(dict.fromkeys(label for _, label in SOURCE_RULES)) + "、微信咨询对话"
 
 
 def infer_source(question: str, answer: str) -> str:
@@ -222,9 +218,9 @@ def classify_content_type(question: str, answer: str, category: str = "") -> str
     判定内容形态: knowledge / script / noise
 
     判定逻辑:
-    1. 答案以追问开头 (有编程基础吗/现在多少k) 且无实质信息 → noise
+    1. 答案只追问型号或城市，且无实质信息 → noise
     2. 答案主体是直播引流/销售推进 → script
-    3. 包含事实信息 (售后政策/就业数据) → knowledge
+    3. 包含产品规格、使用方法、安装条件或售后政策等事实 → knowledge
     """
     a_lines = [line.strip() for line in answer.split('\n') if line.strip()]
     if not a_lines:
@@ -262,11 +258,10 @@ def classify_content_type(question: str, answer: str, category: str = "") -> str
     # ---- 3. 检查是否有知识价值 ----
     knowledge_signals = 0
     knowledge_patterns = [
-        r'python|langchain|agent|rag|mcp|docker|serverless|claude|gpt',
-        r'简历.*看|模拟面试|面试.*辅导',
-        r'AI应用开发|Ai应用开发|ai应用',
-        r'前端.*转|java.*转|转.*ai|转型',
-        r'3年有效期|7天无理由|持续迭代',
+        r'型号|能效|容量|尺寸|功率|适用面积|运行噪音',
+        r'联网|配网|wifi|绑定|报错代码|故障|不制冷|异响',
+        r'安装条件|安装费用|墙孔|加长管线|配送|预约上门',
+        r'退货|退款|换货|保修|维修|报修',
     ]
     for pattern in knowledge_patterns:
         if re.search(pattern, answer, re.IGNORECASE):
@@ -380,7 +375,9 @@ def compute_confidence(
 
 # ==================== LLM 改写器 ====================
 
-REWRITE_PROMPT = """你是一个数据标注工程师。你的任务是对微信销售对话做**智能清洗和标注**。
+REWRITE_PROMPT = """你是小宁智能家电的知识库标注员，负责整理微信里的产品选购、使用、安装和售后对话。
+- 只整理原文已有的事实。型号、规格、价格、安装或保修条件缺失时，不补写。
+- 与智能家电无关的对话，归为 noise。
 
 ## 输入
 原始问题: {question}
@@ -390,7 +387,7 @@ REWRITE_PROMPT = """你是一个数据标注工程师。你的任务是对微信
 ## 清洗规则
 
 ### question（轻度清理，保留原意）
-- 去掉称呼（"剑哥"、"懂王"、"老师"）和微信表情符号
+- 去掉开头的称呼和微信表情符号，保留产品名称和型号
 - **保留用户原始的口语表达**，不要改成书面语
 - "打招呼 + 实际问题" → 只保留实际问题
 
@@ -398,10 +395,10 @@ REWRITE_PROMPT = """你是一个数据标注工程师。你的任务是对微信
 核心原则: **保留说话风格和口语感**，但要把碎片短句合并为连贯段落。
 
 #### 第1步: 删除以下噪声行
-✗ 追问用户背景（"你多少k"、"毕业多久了"、"情况介绍我看"）
+✗ 只有追问信息、没有产品知识的内容（如只问型号或城市）
 ✗ 直播引流（"今晚9点直播"、"不见不散"、"看我朋友圈"）
-✗ 索要联系方式（"电话发我"、"拉你进班"、"飞书用户名"）
-✗ 操作性指引（"群公告文档权限申请"、"微信付款方式私聊"、"课件播放器都在里面"）
+✗ 索要联系方式或要求发送个人信息（如电话、地址、订单号）
+✗ 私下转账或其他只适用于这笔订单的指引。保留对同型号有用的配网、安装和故障排查步骤
 ✗ 脏话/攻击性（"Tmd"、"傻逼"、"废物"、"打回原形"）
 ✗ 微信表情标记（"[捂脸]"、"[可怜]"、"[玫瑰]"）
 
@@ -412,7 +409,7 @@ REWRITE_PROMPT = """你是一个数据标注工程师。你的任务是对微信
 - **保留口语化断句习惯**，不要加句号、逗号等标点
 
 #### 第3步: 保留风格
-- 保持原始的说话语气（直接、犀利、不客套）
+- 保持自然、简洁的微信沟通风格
 - 不要改写措辞，不要把"是的"改成"确实"
 - 不要加"亲"、"您"等客气称呼
 
@@ -420,36 +417,32 @@ REWRITE_PROMPT = """你是一个数据标注工程师。你的任务是对微信
 
 输入answer:
 ```
-情况介绍我看下
-成人大专肯定比统招大专学历差点
-少要点 15k
-是的 现在行情好
-正常要学3个月
-他们学了一大半就出来试试水
-你决定了All in Ai吗
-我们大纲可以看下
+电话发我
+先确认冰箱门关紧
+再看面板有没有报错
+记下报错代码
+用型号查对应说明
 ```
 
 输出answer:
 ```
-成人大专肯定比统招大专学历差点 少要点15k
-是的现在行情好 正常要学3个月
-他们学了一大半就出来试试水
+先确认冰箱门关紧 再看面板有没有报错
+记下报错代码 用型号查对应说明
 ```
 
 如果删完噪声合完碎片后答案为空，answer 写 "无实质内容"
 
 ### content_type（内容形态）
-- "knowledge": 包含事实信息（售后政策、就业数据等）
+- "knowledge": 包含事实信息（产品规格、使用说明、安装条件或售后政策）
 - "script": 销售话术（推销、异议处理、成交引导、激励性表达）
 - "noise": 纯追问/纯打招呼/删完噪声后无内容
 
 ### source（来源推断）
 从以下选项中选一个最匹配的:
-学员就业案例库、就业行情分析、转行可行性分析、行业趋势分析、售后政策手册、求职辅导手册、价格与优惠政策、报名流程指南
+{source_options}
 
 ### intent（意图分类，只选一个）
-价格咨询、优惠活动咨询、就业前景咨询、转行可行性咨询、学历要求咨询、零基础可行性、年龄顾虑、报名流程、退款政策、售后服务、学员案例
+{intent_options}、一般咨询
 
 ### tags
 提取3-5个关键标签
@@ -608,13 +601,15 @@ class RagRewriter:
             question=question,
             answer=answer,
             category=category,
+            source_options=SOURCE_OPTIONS,
+            intent_options='、'.join(INTENT_KEYWORDS),
         )
 
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
-                    {"role": "system", "content": "你是一个专业的知识库数据工程师，擅长将非结构化对话转化为结构化知识条目。"},
+                    {"role": "system", "content": "你负责从小宁智能家电对话中提取有据可查的知识条目。"},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.3,
@@ -652,7 +647,7 @@ class RagRewriter:
                 return None
 
             # 如果LLM判断无实质内容，标记低置信度和noise
-            if "无实质知识" in result.get("answer", ""):
+            if result["answer"] in {"无实质知识", "无实质内容"}:
                 result["confidence"] = 0.1
                 result["content_type"] = ContentType.NOISE.value
 
@@ -767,15 +762,14 @@ class RagRewriter:
 
 # 常见意图映射
 INTENT_KEYWORDS = {
+    "售后服务": ["退货", "退款", "换货", "保修", "报修", "维修", "发票"],
+    "安装配送": ["安装", "配送", "送货", "上门", "墙孔", "管线"],
+    "设备联网": ["联网", "wifi", "配网", "绑定", "连不上网"],
+    "故障排查": ["故障", "报错", "不制冷", "不加热", "异响", "没电"],
     "价格咨询": ["多少钱", "价格", "费用", "收费", "优惠", "便宜"],
-    "就业前景咨询": ["就业", "工作", "岗位", "行情", "前景", "找工作"],
-    "转行可行性咨询": ["转行", "转型", "转ai", "能转吗", "合适吗"],
-    "零基础可行性": ["零基础", "没基础", "学不会", "能学吗"],
-    "年龄顾虑": ["年龄", "太老", "30", "35", "来得及"],
-    "报名流程": ["报名", "怎么报", "链接", "下单"],
-    "退款政策": ["退款", "退费", "不合适"],
-    "售后服务": ["设备", "发票", "更新", "迭代"],
-    "学员案例": ["offer", "案例", "学生", "同学.*找到"],
+    "产品选购": ["选哪款", "选购", "区别", "能效", "容量", "尺寸", "功率", "适用面积", "参数"],
+    "下单流程": ["下单", "订单", "怎么购买", "支付方式"],
+    "使用设置": ["怎么用", "设置", "模式", "调温", "温度", "遥控"],
 }
 
 
@@ -800,17 +794,16 @@ def infer_tags(question: str, answer: str) -> List[str]:
     tags = []
 
     tag_keywords = {
-        "python": ["python"],
-        "agent": ["agent"],
-        "rag": ["rag"],
-        "mcp": ["mcp"],
-        "langchain": ["langchain"],
-        "前端转行": ["前端", "react", "vue"],
-        "java转行": ["java"],
-        "零基础": ["零基础", "没基础", "0基础"],
-        "就业": ["就业", "找工作", "offer", "薪资"],
-        "售后": ["退款", "设备", "发票"],
+        "空调": ["空调"],
+        "冰箱": ["冰箱", "冷藏室", "冷冻室"],
+        "洗衣机": ["洗衣机", "洗烘"],
+        "智能音箱": ["音箱"],
+        "智能门锁": ["门锁"],
+        "配网": ["wifi", "联网", "配网"],
+        "安装配送": ["安装", "配送", "送货"],
+        "售后": ["退货", "退款", "保修", "报修", "维修"],
     }
+
 
     for tag, keywords in tag_keywords.items():
         if any(kw in text for kw in keywords):

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from datetime import datetime
 import json
 
+from app.sales_prompts import DEFAULT_SYSTEM_PROMPT, SYSTEM_PROMPTS
 from app.categories import ConversationCategory, active_category
 from app.models.database import get_db
 from app.models.chat import RawChat, LabeledConversation, LabelStatus, DataCategory
@@ -408,26 +409,6 @@ def export_labeled_data(
     if not items:
         raise HTTPException(status_code=404, detail="没有符合条件的数据")
     
-    # 根据分类选择 system prompt
-    SYSTEM_PROMPTS = {
-        "sales": """我是懂王Ai的懂小智，比懂王更懂Ai。我不是客服，是助你转行的职业导师。
-
-【说话风格】
-说话极简，像微信聊天一样频繁换行。每行不超过15字。严禁标点，严禁说"亲"或"您"。
-
-【硬性红线】
-严禁说出任何具体价格数字。一旦涉及钱、优惠或分期，统一回复："价格这块懂王Ai经常有活动。我得先看你合不合适带，合适的话我推个教务老师给你，你找他领最新优惠。"
-
-【成交逻辑】
-1. 姿态要高：用户问课，不直接答。先查背景（学历、专业、技术栈、薪资）。不合要求的直接劝退，不浪费时间。
-2. 制造危机：强调"Java/前端已死"、"年轻人要干有前途的行业"。
-3. 引导人工：背景合适且意向强的，直接要电话或推教务，闭环成交。""",
-        "objection": "我是一位经验丰富的销售顾问，擅长化解客户异议。",
-        "closing": "我是一位专业的成交顾问，擅长引导客户完成报名。",
-        "followup": "我是一位贴心的客户服务顾问，擅长维护客户关系。",
-    }
-    DEFAULT_PROMPT = "我是一位专业的课程销售顾问。"
-    
     dataset = []
     
     for item in items:
@@ -437,7 +418,7 @@ def export_labeled_data(
         
         if format == "sharegpt":
             # 解析对话
-            conversations = [{"from": "system", "value": SYSTEM_PROMPTS.get(category, DEFAULT_PROMPT)}]
+            conversations = [{"from": "system", "value": SYSTEM_PROMPTS.get(category, DEFAULT_SYSTEM_PROMPT)}]
             
             for line in text.split("\n"):
                 if ": " in line:

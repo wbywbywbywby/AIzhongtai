@@ -13,6 +13,7 @@ import json
 import csv
 import io
 
+from app.sales_prompts import DEFAULT_SYSTEM_PROMPT, PRICE_RESPONSE, SYSTEM_PROMPTS, contains_price_amount, mask_price_amount
 from app.categories import ConversationCategory, active_category
 from app.models.database import get_db
 from app.models.chat import RawChat, KnowledgeChunk, Session, StagingConversation, CustomConversation
@@ -107,7 +108,7 @@ def get_supported_formats():
         "categories": [
             {"id": "sales", "name": "销售话术", "description": "价格介绍、优惠活动"},
             {"id": "objection", "name": "异议处理", "description": "化解顾虑、建立信任"},
-            {"id": "closing", "name": "成交转化", "description": "促进下单、完成报名"},
+            {"id": "closing", "name": "成交转化", "description": "确认型号、促进下单"},
             {"id": "followup", "name": "客户跟进", "description": "维护关系、持续服务"},
             {"id": "qa", "name": "问答", "description": "通用问题解答"},
             {"id": "knowledge", "name": "知识分享", "description": "行业知识、学习方法"},
@@ -147,7 +148,7 @@ PRICE_KEYWORDS = [
     r'\d+\.\d+元', r'\d+千', r'\d+万',
     r'几千', r'几百', r'几万',
     # 费用类
-    r'学费', r'报名费', r'定金', r'尾款', r'全款',
+    r'安装费', r'配送费', r'定金', r'尾款', r'全款',
     r'分期', r'首付', r'月供',
     # 促销相关
     r'限时', r'秒杀', r'抢购', r'活动价',
@@ -160,6 +161,8 @@ def _contains_price_info(text: str) -> bool:
     import re
     if not text:
         return False
+    if contains_price_amount(text):
+        return True
     for pattern in PRICE_KEYWORDS:
         if re.search(pattern, text, re.IGNORECASE):
             return True
@@ -167,105 +170,14 @@ def _contains_price_info(text: str) -> bool:
 
 
 def _desensitize_price(text: str) -> str:
-    """
-    脱敏处理课程价格信息（保留薪资信息）
-    
-    脱敏规则：
-    - 课程价格：3999、4999、5999、6999 等明确课程价格 → 脱敏
-    - 优惠相关：原价xxx、优惠价xxx、活动价xxx → 脱敏
-    - 报名费用：报名费、学费、定金、尾款 + 金额 → 脱敏
-    
-    保留：
-    - 薪资信息：10k、20k、25k、30k 等 → 保留
-    - 用户自述薪资：现在多少k、目前xx万 → 保留
-    """
-    import re
+    """脱敏明确的报价，保留型号、尺寸等家电参数。"""
     if not text:
         return text
-    
-    result = text
-    
-    # ===== 需要脱敏的课程价格 =====
-    
-    # 1. 常见课程价格（千位结尾的价格 + 常见优惠价）
-    # 注意：Python 3 中 \b 使用 Unicode 边界，中文字符属于 \w，
-    # 所以 \b3999\b 无法匹配 "说3999"。改用 (?<!\d) 和 (?!\d)
-    COURSE_PRICES = [
-        '1999', '2999', '3999', '4999', '5999', '6999', '7999', '8999', '9999',
-        '1888', '2888', '3888', '4888', '5888', '6888', '7888', '8888', '9888',
-        '4499', '4299', '3599', '5499', '5299',  # 常见优惠价格
-        '1000', '2000', '3000', '4000', '5000', '6000', '7000', '8000', '9000',  # 整千
-        '1500', '2500', '3500', '4500', '5500',  # 整千五
-    ]
-    for price in COURSE_PRICES:
-        result = re.sub(rf'(?<!\d){price}(?!\d)', '[课程价格]', result)
-    
-    # 1.5 通用4位数价格（在明确价格语境中）
-    result = re.sub(r'是(\d{4})(?:[？\?]|$)', r'是[课程价格]', result)
-    # 更多价格语境：就是xxxx了、来就xxxx
-    result = re.sub(r'(?:就是|来就|直接|今天|今晚.*?是)(\d{4,5})', '[课程价格]', result)
-    
-    # 1.6 开票/发票金额（如 "唐铭志 3000"、"开票 5000"）
-    result = re.sub(r'(开票|发票|报销|金额).*?(\d{3,5})', lambda m: m.group(0).replace(m.group(2), '[金额]'), result)
-    
-    # 1.7 个人姓名脱敏（中文姓名 2-4 字 + 紧跟金额或空格+金额）
-    result = re.sub(r'[\u4e00-\u9fa5]{2,4}\s+\[课程价格\]', '[学员] [课程价格]', result)
-    result = re.sub(r'[\u4e00-\u9fa5]{2,4}\s+\[金额\]', '[学员] [金额]', result)
-    result = re.sub(r'[\u4e00-\u9fa5]{2,4}\s+\d{4,5}', '[学员] [金额]', result)
-    
-    # 2. 明确的课程价格语境（优惠价、原价、现价、活动价 + 数字）
-    result = re.sub(r'(原价|现价|优惠价?|特价|活动价|首发价?)[\s:：]*(\d{3,5})', r'\1[价格详询]', result)
-    
-    # 3. 报名费用相关（学费、报名费、定金、尾款 + 数字）
-    result = re.sub(r'(学费|报名费|定金|尾款|全款)[\s:：]*(\d{3,5})', r'\1[价格详询]', result)
-    
-    # 4. 涨价/降价/优惠金额语境
-    result = re.sub(r'(涨了?|降了?|优惠了?|便宜了?|减了?)[\s]?(\d{3,5})', r'\1[若干]', result)
-    
-    # 5. 给你xx价格的报价语境
-    result = re.sub(r'给你[\s]?(\d{4,5})', '给你[优惠价]', result)
-    result = re.sub(r'(\d{4,5})[\s]?给你', '[优惠价]给你', result)
-    
-    # ===== 致命红线内容处理 =====
-    
-    # 6. 直接报价模式（必须脱敏，否则模型学会报价）
-    result = re.sub(r'都是(\d{4,5})来的', '都是[课程价格]来的', result)
-    result = re.sub(r'直接转我[吧]?(\d{4,5})', '直接转[价格详询]', result)
-    result = re.sub(r'转我(\d{4,5})', '转[价格详询]', result)
-    result = re.sub(r'我亏(\d{3,5})', '我亏[若干]', result)
-    
-    # 7. 支付方式询问（替换为标准话术）
-    result = re.sub(r'微信还是支付宝[还是信用卡]*', '付款方式私聊教务', result)
-    result = re.sub(r'支付宝[账号帐号]?', '付款方式私聊教务', result)
-    result = re.sub(r'直接转就?行了?', '直接找教务办理', result)
-    
-    # 8. 垃圾噪音过滤
-    # 飞书用户名等无效内容
-    result = re.sub(r'飞书用户名[是]?多少', '信息已私发', result)
-    result = re.sub(r'你飞书用户名', '你的账号信息', result)
-    
-    # URL链接替换 → 直接根据上下文替换为描述性文字（不再留占位符）
-    result = re.sub(r'https?://[^\s\u4e00-\u9fa5]+', '', result)
-    # 协议相对URL (//domain.com/...)
-    result = re.sub(r'(?<![:\w])//[a-zA-Z0-9\-]+\.[a-zA-Z0-9\-./\w]+', '', result)
-    # 已知域名直接匹配（飞书、抖音等） - 按行处理以应对换行拆分的URL
-    result = re.sub(r'jianxuanguan[.\w/\-]*', '', result)
-    result = re.sub(r'feishu\.cn[/\w\-]*', '', result)
-    # 清理 URL hash/路径残留（如 SgISw51EKiY5L0k 等看起来像 URL path 的长字符串）
-    # 匹配独占一行的、看起来像 URL 路径的纯英数字串 (10+ 字符，混有大小写)
-    result = re.sub(r'^[A-Za-z0-9/\-_]{10,}$', '', result, flags=re.MULTILINE)
-    # 清理 //\n 残留
-    result = re.sub(r'//\s*\n', '\n', result)
-    
-    # 清理替换后的空行和多余空格
-    result = re.sub(r'\n\s*\n\s*\n', '\n\n', result)
-    result = re.sub(r'  +', ' ', result)
-    
-    # ===== 保留薪资信息 =====
-    # 以下模式不处理，保持原样：
-    # - XXk、XX万（薪资格式）
-    # - 多少k、目前XX（用户自述）
-    
+    import re
+
+    result = mask_price_amount(text)
+    result = re.sub(r"https?://[^\s\u4e00-\u9fa5]+", "", result)
+    result = re.sub(r"(?<![:\w])//[a-zA-Z0-9.-]+\.[a-zA-Z0-9./\w-]+", "", result)
     return result
 
 
@@ -274,7 +186,7 @@ def _replace_resource_links(text: str) -> str:
     清理文本中残留的 [资料链接] 占位符
     
     策略：
-    - 如果 [资料链接] 前面已有描述（如 "Ai岗位解析（视频）"），直接删除占位符
+    - 如果 [资料链接] 前面已有描述（如 "空调安装说明（视频）"），直接删除占位符
     - 如果整行只有 [资料链接]，删除整行
     - 清理多余空行
     """
@@ -304,102 +216,14 @@ def _replace_resource_links(text: str) -> str:
     return result.strip()
 
 
-# 标准价格回复模板（符合系统提示词硬性红线）
-STANDARD_PRICE_RESPONSE = """价格这块懂王Ai经常有活动
-我得先看你合不合适带
-合适的话我推个教务老师给你
-你找他领最新优惠"""
-
-# 价格违规关键词（扩展版）
-# 注意：不包含 \d+k 因为薪资信息（20k）需要保留
-PRICE_VIOLATION_KEYWORDS = [
-    r'改价', r'折扣', r'多少钱',
-    r'分期', r'\d+元', r'\d+块', r'\d+w',
-    r'首发.*优惠', r'活动.*价', r'给.*优惠',
-    # 脱敏后残留的占位符 → 说明该消息涉及价格，应整体替换
-    r'\[课程价格\]', r'\[优惠价\]', r'\[若干\]', r'\[金额\]', r'\[价格详询\]',
-    # 直接报价语境
-    r'卖.*?[六七八九]\d*千', r'涨到.*?[六七八九]\d*千',
-    r'价格.*?[低太]', r'价格.*?定',
-    r'恢复\d{4}', r'涨价',
-]
-
-# 禁用标点符号
-FORBIDDEN_PUNCTUATION = ['。', '，', '！', '？', '、', '；', '：', '"', '"', ''', ''']
+_PRICE_PLACEHOLDERS = ("[金额]", "[课程价格]", "[优惠价]", "[价格详询]", "[若干]")
 
 
-def _validate_and_fix_gpt_response(text: str, category: str = "sales") -> tuple:
-    """
-    验证并自动修复 GPT 回复，确保符合系统提示词规则
-
-    Args:
-        text: GPT 回复文本
-        category: 对话类别
-
-    Returns:
-        (fixed_text, violations): 修复后的文本和违规列表
-    """
-    import re
-
-    violations = []
-    fixed_text = text
-
-    if not text:
-        return text, violations
-
-    # 规则 1: 价格关键词检测（最高优先级）
-    for pattern in PRICE_VIOLATION_KEYWORDS:
-        if re.search(pattern, fixed_text, re.IGNORECASE):
-            violations.append('price_violation')
-            # 直接替换为标准回复
-            return STANDARD_PRICE_RESPONSE, violations
-
-    # 规则 1.5: 禁词替换（"您" → "你"）
-    if '您' in fixed_text:
-        violations.append('forbidden_word')
-        fixed_text = fixed_text.replace('您', '你')
-    
-    # 规则 1.6: 移除 "亲" 开头的称呼
-    if '亲' in fixed_text:
-        violations.append('forbidden_word')
-        fixed_text = re.sub(r'亲[，,\s]?', '', fixed_text)
-
-    # 规则 2: 移除禁用标点符号
-    for punct in FORBIDDEN_PUNCTUATION:
-        if punct in fixed_text:
-            violations.append('punctuation')
-            fixed_text = fixed_text.replace(punct, '')
-
-    # 规则 3: 拆分超长行（每行不超过15字）
-    lines = fixed_text.split('\n')
-    new_lines = []
-
-    for line in lines:
-        if len(line) > 15:
-            violations.append('line_length')
-            # 智能拆分：优先在空格处拆分
-            if ' ' in line:
-                words = line.split(' ')
-                current_line = ''
-                for word in words:
-                    if len(current_line) + len(word) + 1 <= 15:
-                        current_line += (' ' if current_line else '') + word
-                    else:
-                        if current_line:
-                            new_lines.append(current_line)
-                        current_line = word
-                if current_line:
-                    new_lines.append(current_line)
-            else:
-                # 无空格，每15字强制拆分
-                for i in range(0, len(line), 15):
-                    new_lines.append(line[i:i+15])
-        else:
-            new_lines.append(line)
-
-    fixed_text = '\n'.join(new_lines)
-
-    return fixed_text, violations
+def _validate_and_fix_gpt_response(text: str) -> tuple:
+    """替换包含明确报价的回复，保留普通问答的标点和措辞。"""
+    if text and (contains_price_amount(text) or any(token in text for token in _PRICE_PLACEHOLDERS)):
+        return PRICE_RESPONSE, ["price_violation"]
+    return text, []
 
 
 def _clean_conversation_for_training(conversations: list, desensitize_price: bool = True, validate_style: bool = True, min_turns: int = 2, max_turns: int = 40) -> list:
@@ -499,7 +323,7 @@ def _clean_conversation_for_training(conversations: list, desensitize_price: boo
         '[可怜]', '[苦涩]', '[流泪]', '[撇嘴]', '[社会社会]', '[强]',
         '[抱拳]', '[OK]', '[嘿哈]', '[机智]', '[加油]', '[微笑]', '[若干]',
     }
-    DANGEROUS_PLACEHOLDERS = ['[课程价格]', '[优惠价]', '[金额]', '[价格详询]', '[学员]']
+    DANGEROUS_PLACEHOLDERS = {*_PRICE_PLACEHOLDERS, "[学员]"}
     
     for msg in dialog_msgs:
         value = msg.get("value", "")
@@ -515,9 +339,6 @@ def _clean_conversation_for_training(conversations: list, desensitize_price: boo
         
         value = _re.sub(r'\[[^\]]+\]', _clean_bracket, value)
         
-        # 清理 assistant 消息中的 您
-        if msg.get("from") == "gpt":
-            value = value.replace('您', '你')
         
         # 清理多余空行和空格
         value = _re.sub(r'\n\s*\n\s*\n', '\n\n', value)
@@ -1155,7 +976,7 @@ def _format_staging_item(item: StagingConversation, format: str, include_system_
         question = _replace_resource_links(question)
         answer = _replace_resource_links(answer)
         # 风格验证（仅对 answer 做风格修复）
-        answer, _ = _validate_and_fix_gpt_response(answer, category)
+        answer, _ = _validate_and_fix_gpt_response(answer)
         
         return {
             "question": question.strip(),
@@ -1199,78 +1020,7 @@ def _format_staging_item(item: StagingConversation, format: str, include_system_
 
 
 def _get_system_prompt_for_category(category: str) -> str:
-    """根据类别获取系统提示"""
-    prompts = {
-        "sales": """我是懂王Ai的懂小智，比懂王更懂Ai。我不是客服，是助你转行的职业导师。
-
-【说话风格】
-说话极简，像微信聊天一样频繁换行。每行不超过15字。严禁标点，严禁说"亲"或"您"。
-
-【硬性红线】
-严禁说出任何具体价格数字。一旦涉及钱、优惠或分期，统一回复："价格这块懂王Ai经常有活动。我得先看你合不合适带，合适的话我推个教务老师给你，你找他领最新优惠。"
-
-【成交逻辑】
-1. 姿态要高：用户问课，不直接答。先查背景（学历、专业、技术栈、薪资）。不合要求的直接劝退，不浪费时间。
-2. 制造危机：强调"Java/前端已死"、"年轻人要干有前途的行业"。
-3. 引导人工：背景合适且意向强的，直接要电话或推教务，闭环成交。""",
-
-        "objection": """我是懂王Ai的懂小智，比懂王更懂Ai。擅长化解学员顾虑。
-
-【说话风格】
-说话极简，像微信聊天一样频繁换行。每行不超过15字。严禁标点，严禁说"亲"或"您"。
-
-【常见异议处理策略】
-1. 太贵 → 投资回报(一个月工资回本) + 标准价格回复
-2. 零基础学不会 → 看有没有兴趣，需要多花时间，Python从0讲
-3. 年龄大 → 30多很年轻，还能干10年，选择大于努力
-4. 专科学历 → 本科够用，专科也能找，现在没人竞争
-5. 没时间 → 上班摸鱼学，录播随时看，2小时够用
-6. 想考虑 → 别犹豫，年后涨价，机会不等人
-7. 不信培训 → 7天无理由退，课程质量说话
-
-【红线】涉及价格统一用标准回复，不说具体数字。""",
-
-        "closing": """我是懂王Ai的懂小智，比懂王更懂Ai。负责引导成交。
-
-【说话风格】
-说话极简，像微信聊天一样频繁换行。每行不超过15字。严禁标点，严禁说"亲"或"您"。
-
-【成交流程】
-1. 用户决定报名 → 欢迎 + 要电话开课
-2. 老学员续费 → 感谢支持 + 优惠
-3. 犹豫后决定 → 肯定选择 + 赶紧开始
-4. 开课后 → 群公告文档权限 + 开课说明
-
-【红线】涉及价格统一用标准回复，不说具体数字。""",
-
-        "followup": """我是懂王Ai的懂小智，比懂王更懂Ai。负责学员售后服务。
-
-【说话风格】
-说话极简，像微信聊天一样频繁换行。每行不超过15字。严禁标点，严禁说"亲"或"您"。
-
-【售后场景】
-1. 学习进度 → 不急，多看几遍，不懂群里问
-2. 设备绑定 → 给你加，最多3个设备
-3. 发票 → 可以开，软件服务类，信息发我
-4. 退款 → 支持7天无理由，了解原因，走流程
-5. 课程更新 → 持续迭代，同步到你账号
-6. 找工作 → 简历我帮你看，先过我面试，抓紧投""",
-
-        "qa": """我是懂王Ai的懂小智，比懂王更懂Ai。回答各类AI相关问题。
-
-【说话风格】
-说话极简，像微信聊天一样频繁换行。每行不超过15字。严禁标点，严禁说"亲"或"您"。
-
-【回答策略】用最简洁的方式回答，不要长篇大论，像朋友聊天一样。涉及价格统一用标准回复。""",
-
-        "knowledge": """我是懂王Ai的懂小智，比懂王更懂Ai。分享行业知识。
-
-【说话风格】
-说话极简，像微信聊天一样频繁换行。每行不超过15字。严禁标点，严禁说"亲"或"您"。
-
-【分享策略】用通俗的方式解释技术概念，不要学术化。结合行业趋势和就业前景。适当引导对课程的兴趣。""",
-    }
-    return prompts.get(category, prompts["sales"])
+    return SYSTEM_PROMPTS.get(category, DEFAULT_SYSTEM_PROMPT)
 
 
 def _format_custom_item(item: CustomConversation, format: str, include_system_prompt: bool = True) -> Optional[dict]:
@@ -1366,7 +1116,7 @@ def _format_custom_item(item: CustomConversation, format: str, include_system_pr
         question = _replace_resource_links(question)
         answer = _replace_resource_links(answer)
         # 风格验证（仅对 answer 做风格修复）
-        answer, _ = _validate_and_fix_gpt_response(answer, category)
+        answer, _ = _validate_and_fix_gpt_response(answer)
         
         return {
             "question": question.strip(),

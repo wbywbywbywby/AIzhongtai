@@ -13,6 +13,8 @@ import hashlib
 
 from pydantic import BaseModel
 
+from app.sales_prompts import DEFAULT_SYSTEM_PROMPT, SYSTEM_PROMPTS, mask_price_amount
+
 
 # ==================== 数据模型 ====================
 
@@ -25,7 +27,7 @@ class DataQuality(str, Enum):
 
 
 class ContentCategory(str, Enum):
-    """内容分类 - 销售课程场景"""
+    """内容分类 - 智能家电销售场景"""
     SALES = "sales"                   # 销售话术
     OBJECTION = "objection"           # 异议处理
     CLOSING = "closing"               # 成交转化
@@ -85,20 +87,19 @@ class DataCleaningRules:
         (r'(验证码|验证|code)[:：\s]*\d{4,6}', r'\1:[已脱敏]'),  # 验证码
     ]
     
-    # 高价值内容关键词 - 销售课程场景
+    # 高价值内容关键词 - 智能家电销售场景
     HIGH_VALUE_KEYWORDS = [
         # 销售话术
         '价格', '报价', '优惠', '折扣', '活动', '限时', '名额', '福利',
-        '成交', '下单', '付款', '转账', '购买', '报名', '预约',
-        # 课程相关
-        '课程', '学习', '培训', '教学', '老师', '讲师', '内容', '大纲',
-        '课时', '直播', '回放', '资料', '证书', '结业', '服务',
+        '成交', '下单', '付款', '转账', '购买', '预约',
+        # 商品和服务
+        '家电', '空调', '冰箱', '音箱', '门锁', '型号', '尺寸', '能耗',
+        '功能', '容量', '配送', '安装', '保修', '维修', '服务',
         # 异议处理
         '考虑', '再看看', '太贵', '没时间', '不需要', '以后再说',
         '效果', '保障', '退款', '担心', '顾虑', '犹豫',
         # 客户需求
-        '想学', '想了解', '怎么样', '适合', '基础', '零基础', '入门',
-        '提升', '转行', '就业', '涨薪', '副业', '创业',
+        '想买', '想了解', '怎么样', '适合', '空间', '预算', '换新', '兼容', '噪声',
         # 问答类
         '怎么', '如何', '为什么', '什么是', '能不能', '可以吗', '请问',
         '多少钱', '几天', '多久', '包含', '有没有',
@@ -333,11 +334,11 @@ class QualityEvaluator:
         return quality, score
     
     def categorize(self, turns: List[ConversationTurn]) -> ContentCategory:
-        """内容分类 - 销售课程场景"""
+        """内容分类 - 智能家电销售场景"""
         all_content = " ".join(t.content for t in turns).lower()
         
         # 成交转化（最高优先级）
-        closing_keywords = ['付款', '转账', '下单', '购买', '报名', '成交', '支付', '订单']
+        closing_keywords = ['付款', '转账', '下单', '购买', '成交', '支付', '订单']
         if any(kw in all_content for kw in closing_keywords):
             return ContentCategory.CLOSING
         
@@ -360,7 +361,7 @@ class QualityEvaluator:
         
         # 问答类
         if any(c in all_content for c in ['怎么', '如何', '什么', '为什么', '?', '？', 
-                                          '想学', '想了解', '适合']):
+                                          '想买', '想了解', '适合']):
             return ContentCategory.QA
         
         return ContentCategory.CASUAL
@@ -371,74 +372,14 @@ class QualityEvaluator:
 class TrainingDataExporter:
     """训练数据导出器"""
     
-    # 常见课程价格（需要脱敏）
-    COURSE_PRICES = [
-        '1999', '2999', '3999', '4999', '5999', '6999', '7999', '8999', '9999',
-        '1888', '2888', '3888', '4888', '5888', '6888', '7888', '8888', '9888',
-        '4499', '4299', '3599', '5499', '5299',  # 常见优惠价格
-        '1000', '2000', '3000', '4000', '5000', '6000', '7000', '8000', '9000',  # 整千
-        '1500', '2500', '3500', '4500', '5500',  # 整千五
-    ]
-    
     @staticmethod
     def _desensitize_content(text: str) -> str:
-        """
-        脱敏处理课程价格信息（保留薪资信息）
-        
-        脱敏：课程价格（3999/4999等）、优惠价、报名费
-        保留：薪资信息（10k/20k等）
-        """
-        import re
-        result = text
-        
-        # 1. 常见课程价格
-        # 注意：Python 3 中 \b 使用 Unicode 边界，中文字符属于 \w，
-        # 所以 \b3999\b 无法匹配 "说3999"。改用 (?<!\d) 和 (?!\d)
-        for price in TrainingDataExporter.COURSE_PRICES:
-            result = re.sub(rf'(?<!\d){price}(?!\d)', '[课程价格]', result)
-        
-        # 2. 明确的课程价格语境
-        result = re.sub(r'(原价|现价|优惠价?|特价|活动价|首发价?)[\s:：]*(\d{3,5})', r'\1[价格详询]', result)
-        
-        # 3. 报名费用相关
-        result = re.sub(r'(学费|报名费|定金|尾款|全款)[\s:：]*(\d{3,5})', r'\1[价格详询]', result)
-        
-        # 4. 涨价/降价/优惠金额语境
-        result = re.sub(r'(涨了?|降了?|优惠了?|便宜了?|减了?)[\s]?(\d{3,5})', r'\1[若干]', result)
-        
-        # 5. 给你xx价格的报价语境
-        result = re.sub(r'给你[\s]?(\d{4,5})', '给你[优惠价]', result)
-        result = re.sub(r'(\d{4,5})[\s]?给你', '[优惠价]给你', result)
-        
-        # ===== 致命红线内容处理 =====
-        
-        # 6. 直接报价模式
-        result = re.sub(r'都是(\d{4,5})来的', '都是[课程价格]来的', result)
-        result = re.sub(r'直接转我[吧]?(\d{4,5})', '直接转[价格详询]', result)
-        result = re.sub(r'转我(\d{4,5})', '转[价格详询]', result)
-        result = re.sub(r'我亏(\d{3,5})', '我亏[若干]', result)
-        
-        # 7. 支付方式询问
-        result = re.sub(r'微信还是支付宝[还是信用卡]*', '付款方式私聊教务', result)
-        result = re.sub(r'支付宝[账号帐号]?', '付款方式私聊教务', result)
-        result = re.sub(r'直接转就?行了?', '直接找教务办理', result)
-        
-        # 8. 垃圾噪音过滤
-        result = re.sub(r'飞书用户名[是]?多少', '信息已私发', result)
-        result = re.sub(r'你飞书用户名', '你的账号信息', result)
-        # URL 直接移除（不再留占位符）
-        result = re.sub(r'https?://[^\s\u4e00-\u9fa5]+', '', result)
-        # 协议相对URL (//domain.com/...)
-        result = re.sub(r'(?<![:\w])//[a-zA-Z0-9\-]+\.[a-zA-Z0-9\-./\w]+', '', result)
-        # 已知域名
-        result = re.sub(r'jianxuanguan[.\w/\-]*', '', result)
-        result = re.sub(r'feishu\.cn[/\w\-]*', '', result)
-        # 清理多余空格和空行
-        result = re.sub(r'  +', ' ', result)
-        result = re.sub(r'\n\s*\n\s*\n', '\n\n', result)
-        
-        return result
-    
+        """脱敏明确的家电报价，清除链接。"""
+        result = mask_price_amount(text)
+        result = re.sub(r"https?://[^\s\u4e00-\u9fa5]+", "", result)
+        result = re.sub(r"(?<![:\w])//[a-zA-Z0-9.-]+\.[a-zA-Z0-9./\w-]+", "", result)
+        return re.sub(r"\n{3,}", "\n\n", result)
+
     @staticmethod
     def _should_skip_conversation(turns: list, min_turns: int = 4) -> bool:
         """检查对话是否应该被跳过（过短）"""
@@ -459,33 +400,11 @@ class TrainingDataExporter:
         """
         dataset = []
         
-        # 根据分类选择不同的 system prompt
-        SYSTEM_PROMPTS = {
-            ContentCategory.SALES: """我是懂王Ai的懂小智，比懂王更懂Ai。我不是客服，是助你转行的职业导师。
-
-【说话风格】
-说话极简，像微信聊天一样频繁换行。每行不超过15字。严禁标点，严禁说"亲"或"您"。
-
-【硬性红线】
-严禁说出任何具体价格数字。一旦涉及钱、优惠或分期，统一回复："价格这块懂王Ai经常有活动。我得先看你合不合适带，合适的话我推个教务老师给你，你找他领最新优惠。"
-
-【成交逻辑】
-1. 姿态要高：用户问课，不直接答。先查背景（学历、专业、技术栈、薪资）。不合要求的直接劝退，不浪费时间。
-2. 制造危机：强调"Java/前端已死"、"年轻人要干有前途的行业"。
-3. 引导人工：背景合适且意向强的，直接要电话或推教务，闭环成交。""",
-            ContentCategory.OBJECTION: "我是一位经验丰富的销售顾问，擅长理解客户顾虑，用同理心化解异议，帮助客户做出正确决策。",
-            ContentCategory.CLOSING: "我是一位专业的成交顾问，擅长把握成交时机，引导客户完成报名流程，提供优质的购买体验。",
-            ContentCategory.FOLLOWUP: "我是一位贴心的客户服务顾问，擅长维护客户关系，及时跟进学员需求，提供持续的学习支持。",
-            ContentCategory.QA: "我是一位专业的销售顾问，能够耐心解答学员的各类问题，提供准确、有价值的信息。",
-            ContentCategory.KNOWLEDGE: "我是一位知识丰富的学习顾问，擅长分享行业知识和学习方法，帮助学员成长。",
-        }
-        DEFAULT_PROMPT = "我是一位专业的课程销售顾问，擅长与客户沟通，解答疑问，提供优质服务。"
-        
         for ex in examples:
             conversations = []
             
             if include_system:
-                system_prompt = SYSTEM_PROMPTS.get(ex.category, DEFAULT_PROMPT)
+                system_prompt = SYSTEM_PROMPTS.get(ex.category.value, DEFAULT_SYSTEM_PROMPT)
                 conversations.append({
                     "from": "system",
                     "value": system_prompt
@@ -546,7 +465,7 @@ class TrainingDataExporter:
         
         for ex in examples:
             messages = [
-                {"role": "system", "content": "你是一位专业的课程销售顾问，擅长与客户沟通、解答疑问、处理异议、促进成交。"}
+                {"role": "system", "content": SYSTEM_PROMPTS.get(ex.category.value, DEFAULT_SYSTEM_PROMPT)}
             ]
             
             for turn in ex.conversations:
