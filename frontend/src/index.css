@@ -1,0 +1,66 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+}
+
+html, body, #root {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: #faf9f5;
+  color: #202522;
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer base {
+  :focus-visible {
+    outline: 2px solid #32775a;
+    outline-offset: 2px;
+  }
+  button:disabled { cursor: not-allowed; }
+  ::selection { background: #fce99c; color: #202522; }
+}
+
+@layer components {
+  .nav-link {
+    @apply flex h-9 items-center justify-center gap-1 whitespace-nowrap rounded text-[13px] font-medium text-white/85 hover:bg-white/10 hover:text-white focus-visible:outline-white focus-visible:-outline-offset-2 sm:h-10 sm:text-sm xl:text-[15px] 2xl:text-base;
+  }
+  .nav-link[aria-current] {
+    @apply bg-[#faf9f5] px-1 font-semibold text-[#103e2a];
+  }
+  .nav-popup {
+    @apply absolute top-full z-40 mt-1 max-h-[calc(100dvh-5rem)] w-48 overflow-y-auto rounded border border-stone-200 bg-white p-1 text-sm text-stone-900 shadow-lg;
+  }
+  .nav-option {
+    @apply flex w-full items-center gap-2 rounded-sm px-3 py-2.5 text-left hover:bg-stone-100;
+  }
+
+}
+
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-thumb { background: #ced2cb; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #959e94; }
+
+.search-highlight {
+  background: #ffed99;
+  color: inherit;
+  padding: 0 2px;
+}
+
+@keyframes highlightPulse {
+  0%, 65% { background-color: #fff3b8; }
+  100% { background-color: transparent; }
+}
+
+.message-highlight { animation: highlightPulse 3s ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
